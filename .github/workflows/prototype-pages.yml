@@ -1,0 +1,70 @@
+name: Prototype test page
+
+# Builds the CheeseBoard phase 0 prototype and publishes the phone page and the
+# Linux test program to the gh-pages branch. GitHub Pages serves that branch
+# once Settings > Pages is set to "Deploy from a branch: gh-pages / (root)".
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [cheesemouse]
+    paths:
+      - '.github/workflows/prototype-pages.yml'
+      - 'prototypes/webrtc-qr/**'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: prototype-pages
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # The runner's Go downloads the version go.mod asks for.
+      GOTOOLCHAIN: auto
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Check and build the test program
+        working-directory: prototypes/webrtc-qr/server
+        run: |
+          go vet ./...
+          for arch in amd64 arm64; do
+            GOOS=linux GOARCH=$arch go build -trimpath -ldflags='-s -w' \
+              -o "$RUNNER_TEMP/bin/cheeseboard-proto-linux-$arch" .
+          done
+
+      - name: Assemble the site
+        run: |
+          site="$RUNNER_TEMP/site"
+          mkdir -p "$site/webrtc-qr/bin"
+          cp prototypes/webrtc-qr/web/* "$site/webrtc-qr/"
+          cp "$RUNNER_TEMP"/bin/* "$site/webrtc-qr/bin/"
+          (cd "$site/webrtc-qr/bin" && sha256sum cheeseboard-proto-linux-* > SHA256SUMS)
+          touch "$site/.nojekyll"
+          cat > "$site/index.html" <<'EOF'
+          <!doctype html><meta charset="utf-8"><title>CouchMouse prototypes</title>
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <p><a href="webrtc-qr/">CheeseBoard phase 0: WebRTC pairing test</a></p>
+          EOF
+
+      - name: Publish to gh-pages
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd "$RUNNER_TEMP/site"
+          git init -q -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Publish prototype from ${GITHUB_SHA::7}"
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          git -c http.extraheader="AUTHORIZATION: basic $auth" \
+            push -f "https://github.com/${GITHUB_REPOSITORY}.git" gh-pages
