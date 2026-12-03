@@ -98,6 +98,9 @@ type session struct {
 	confirm  bool
 	ready    bool
 	heard    time.Time
+	// connected is set once a phone has reached this slot. Idle slots time
+	// out and restart about every 30 s; that is not worth a log line.
+	connected bool
 
 	// Input state the server has applied, which is what it releases.
 	buttons  byte
@@ -140,6 +143,9 @@ func (b *board) newSession(cfg slotConfig) (*session, error) {
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		switch state {
 		case webrtc.PeerConnectionStateConnected:
+			s.mu.Lock()
+			s.connected = true
+			s.mu.Unlock()
 			logf("%s: encrypted connection open (DTLS)", s.slot)
 		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed, webrtc.PeerConnectionStateDisconnected:
 			s.end("connection " + state.String())
@@ -601,7 +607,7 @@ func (s *session) end(reason string) {
 	s.once.Do(func() {
 		s.mu.Lock()
 		s.releaseLocked("session ended")
-		name, wasActive := s.name, s.name != ""
+		name, connected := s.name, s.connected
 		s.mu.Unlock()
 		b := s.b
 		b.mu.Lock()
@@ -609,7 +615,7 @@ func (s *session) end(reason string) {
 			b.active = nil
 		}
 		b.mu.Unlock()
-		if wasActive || reason != "connection closed" {
+		if connected {
 			logf("%s: session ended (%s)%s", s.slot, reason, nameSuffix(name))
 		}
 		close(s.done)

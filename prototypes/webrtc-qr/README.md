@@ -51,7 +51,7 @@ held; after 5 s it ends the session and frees the mouse for another phone.
 Download the program from the test page's site:
 
 ```bash
-curl -LO https://xyzz5.github.io/couchmouse-testbed/webrtc-qr/bin/cheeseboard-proto-linux-amd64
+curl -fLO https://xyzz5.github.io/couchmouse-testbed/webrtc-qr/bin/cheeseboard-proto-linux-amd64
 ```
 
 ```bash
