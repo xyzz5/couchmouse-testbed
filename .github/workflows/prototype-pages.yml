@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
 
       - name: Check and build the test program
-        working-directory: prototypes/webrtc-qr/server
+        working-directory: prototypes/webrtc-qr
         run: |
           go vet ./...
           for arch in amd64 arm64; do

@@ -86,18 +86,21 @@ func (b *board) runSlot(cfg slotConfig) {
 type session struct {
 	b    *board
 	slot string
-	pc   *webrtc.PeerConnection
+	pc   *webrtc.PeerConnection // nil for a WebSocket session
 	done chan struct{}
 	once sync.Once
 
-	mu       sync.Mutex
-	control  *webrtc.DataChannel
-	motion   *webrtc.DataChannel
-	name     string
-	approved bool
-	confirm  bool
-	ready    bool
-	heard    time.Time
+	// How this session reaches the phone. WebRTC sends control on its own
+	// channel and pongs on the unordered one; WebSocket has one stream.
+	mu         sync.Mutex
+	sendText   func(string) error
+	sendMotion func([]byte) error
+	closeConn  func()
+	name       string
+	approved   bool
+	confirm    bool
+	ready      bool
+	heard      time.Time
 	// connected is set once a phone has reached this slot. Idle slots time
 	// out and restart about every 30 s; that is not worth a log line.
 	connected bool
@@ -138,7 +141,7 @@ func (b *board) newSession(cfg slotConfig) (*session, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &session{b: b, slot: cfg.name, pc: pc, done: make(chan struct{})}
+	s := &session{b: b, slot: cfg.name, pc: pc, done: make(chan struct{}), closeConn: func() { pc.Close() }}
 
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		switch state {
@@ -155,13 +158,13 @@ func (b *board) newSession(cfg slotConfig) (*session, error) {
 		switch dc.Label() {
 		case "control":
 			s.mu.Lock()
-			s.control = dc
+			s.sendText = dc.SendText
 			s.mu.Unlock()
 			dc.OnOpen(func() { s.heardNow() })
 			dc.OnMessage(func(m webrtc.DataChannelMessage) { s.onControl(m.Data) })
 		case "motion":
 			s.mu.Lock()
-			s.motion = dc
+			s.sendMotion = dc.Send
 			s.mu.Unlock()
 			dc.OnMessage(func(m webrtc.DataChannelMessage) { s.onMotion(m.Data) })
 		case "input":
@@ -222,18 +225,21 @@ func (s *session) heardNow() {
 
 func (s *session) sendControl(v any) {
 	s.mu.Lock()
-	dc := s.control
+	send := s.sendText
 	s.mu.Unlock()
-	if dc == nil {
+	if send == nil {
 		return
 	}
 	data, _ := json.Marshal(v)
-	_ = dc.SendText(string(data))
+	_ = send(string(data))
 }
 
 // comparisonCode must match web/app.js: SHA-256 over a label, the server's
 // certificate fingerprint and the phone's, first 4 bytes mod 1,000,000.
 func (s *session) comparisonCode() (string, error) {
+	if s.pc == nil {
+		return "", nil // WebSocket: no certificates, so nothing to compare
+	}
 	sctp := s.pc.SCTP()
 	if sctp == nil {
 		return "", fmt.Errorf("no SCTP transport")
@@ -276,7 +282,11 @@ func (s *session) onControl(data []byte) {
 		s.mu.Lock()
 		s.confirm = true
 		s.mu.Unlock()
-		logf("%s: phone says the codes match", s.slot)
+		if s.pc == nil {
+			logf("%s: phone confirmed", s.slot)
+		} else {
+			logf("%s: phone says the codes match", s.slot)
+		}
 		s.maybeReady()
 	case "bye":
 		s.end("phone disconnected")
@@ -317,13 +327,21 @@ func (s *session) onHello(name string) {
 func (s *session) askApproval(name, code string) {
 	fmt.Println()
 	logf("%s: pairing request from %q", s.slot, name)
-	fmt.Printf("    The phone should show the code  %s %s\n", code[:3], code[3:])
+	if code != "" {
+		fmt.Printf("    The phone should show the code  %s %s\n", code[:3], code[3:])
+	} else {
+		fmt.Println("    Unencrypted WebSocket comparison mode: there is no code to compare.")
+	}
 	if s.b.autoApprove {
 		fmt.Println("    Approved automatically (-auto-approve).")
 		s.approve(true)
 		return
 	}
-	fmt.Print("    Approve if it matches. Type y or n and press Enter: ")
+	if code != "" {
+		fmt.Print("    Approve if it matches. Type y or n and press Enter: ")
+	} else {
+		fmt.Print("    Approve? Type y or n and press Enter: ")
+	}
 	timeout := time.After(approvalTimeout)
 	for {
 		select {
@@ -386,11 +404,11 @@ func (s *session) onMotion(data []byte) {
 	case msgPing:
 		s.mu.Lock()
 		s.stats.pings++
-		dc := s.motion
+		send := s.sendMotion
 		s.mu.Unlock()
-		if dc != nil {
+		if send != nil {
 			pong := append([]byte{msgPong}, data[1:9]...)
-			_ = dc.Send(pong)
+			_ = send(pong)
 		}
 	case msgMove:
 		if len(data) < 14 {
@@ -619,7 +637,7 @@ func (s *session) end(reason string) {
 			logf("%s: session ended (%s)%s", s.slot, reason, nameSuffix(name))
 		}
 		close(s.done)
-		go s.pc.Close()
+		go s.closeConn()
 	})
 }
 

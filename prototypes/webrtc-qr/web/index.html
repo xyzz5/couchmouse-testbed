@@ -68,7 +68,7 @@
   .mouse-buttons button { flex: 1; padding: 18px 0; touch-action: none; }
   .mouse-buttons button.held { background: var(--accent); color: var(--accent-text); }
   #typer { font-size: 16px; }
-  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; text-align: center; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px 8px; text-align: center; }
   .stats b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
   .stats span { font-size: 12px; color: var(--muted); }
   #log {
@@ -136,8 +136,15 @@
       <div class="stats">
         <div><b id="st-p50">-</b><span>RTT p50 ms</span></div>
         <div><b id="st-p99">-</b><span>RTT p99 ms</span></div>
+        <div><b id="st-max">-</b><span>max ms</span></div>
         <div><b id="st-loss">-</b><span>ping loss</span></div>
+        <div><b id="st-slow">-</b><span>over 50 ms</span></div>
         <div><b id="st-rate">-</b><span>moves/s</span></div>
+      </div>
+      <p class="muted" id="st-window" style="margin:10px 0 10px;text-align:center"></p>
+      <div class="actions">
+        <button id="reset-stats">Reset stats</button>
+        <button id="copy-result">Copy result</button>
       </div>
     </div>
     <div class="actions"><button id="disconnect">Disconnect</button></div>

@@ -98,10 +98,12 @@ async function connect(config) {
   cfg = config;
   closing = false;
   ready = false;
-  saveLast(cfg);
+  if (cfg.mode !== 'ws') saveLast(cfg);
   $('connect-panel').classList.add('hidden');
-  setStatus('Connecting…', '', `${cfg.ip}:${cfg.port} (${cfg.mode === 'qr' ? 'QR' : 'PIN'} mode)`);
+  setStatus('Connecting…', '', `${cfg.ip}:${cfg.port} (${modeLabel()})`);
   log(`connecting to ${cfg.ip}:${cfg.port} in ${cfg.mode} mode`);
+  resetStats();
+  if (cfg.mode === 'ws') { connectWebSocket(); return; }
 
   try {
     pc = new RTCPeerConnection({ iceServers: [] });
@@ -162,11 +164,37 @@ async function connect(config) {
   }
 }
 
+function modeLabel() {
+  return cfg.mode === 'qr' ? 'WebRTC, QR mode' : cfg.mode === 'pin' ? 'WebRTC, PIN mode' : 'WebSocket, unencrypted';
+}
+
+// WebSocket comparison mode: one TCP stream carries everything. The three
+// "channels" below are views of it, so the rest of the page is unchanged.
+function connectWebSocket() {
+  const ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.binaryType = 'arraybuffer';
+  const view = { get readyState() { return ws.readyState === 1 ? 'open' : 'closed'; }, send: (d) => ws.send(d) };
+  control = view; input = view; motion = view;
+  pc = { close: () => ws.close() };
+  ws.onopen = onControlOpen;
+  ws.onmessage = (e) => {
+    if (typeof e.data === 'string') onControl(JSON.parse(e.data));
+    else onMotion(new DataView(e.data));
+  };
+  ws.onerror = () => log('WebSocket error');
+  ws.onclose = () => { if (!closing) fail('Disconnected'); };
+}
+
 async function onControlOpen() {
-  log('encrypted connection open (DTLS, certificate pinned)');
+  if (cfg.mode === 'ws') {
+    log('WebSocket open (unencrypted)');
+    $('code').textContent = 'none';
+  } else {
+    log('encrypted connection open (DTLS, certificate pinned)');
+    const code = await comparisonCode(cfg.fp, cfg.phoneFp);
+    $('code').textContent = code.slice(0, 3) + ' ' + code.slice(3);
+  }
   setStatus('Connected, pairing…', '', 'Waiting for the PC');
-  const code = await comparisonCode(cfg.fp, cfg.phoneFp);
-  $('code').textContent = code.slice(0, 3) + ' ' + code.slice(3);
   send(control, JSON.stringify({ t: 'hello', mode: cfg.mode, name: deviceName() }));
   startPings();
 }
@@ -175,6 +203,12 @@ function onControl(msg) {
   log('PC: ' + JSON.stringify(msg));
   switch (msg.t) {
     case 'awaiting-approval':
+      if (cfg.mode === 'ws') {
+        // Nothing to compare without encryption; only the PC approves.
+        send(control, JSON.stringify({ t: 'confirm' }));
+        setStatus('Approve on the PC', '', 'Type y in the terminal');
+        break;
+      }
       $('pair-panel').classList.remove('hidden');
       $('match').disabled = false;
       $('pair-note').textContent = 'Approve on the PC too. Input starts once both sides agree.';
@@ -187,7 +221,7 @@ function onControl(msg) {
       ready = true;
       $('pair-panel').classList.add('hidden');
       $('input-panel').classList.remove('hidden');
-      setStatus('Paired', 'ok', `${cfg.ip} · ${cfg.mode === 'qr' ? 'QR' : 'PIN'} mode · end-to-end encrypted`);
+      setStatus('Paired', 'ok', `${cfg.ip} · ${modeLabel()}${cfg.mode === 'ws' ? ' (comparison only)' : ' · end-to-end encrypted'}`);
       break;
     case 'error':
       fail(msg.msg || 'The PC refused', msg.code === 'mouse_in_use' ? 'Another device is using the mouse. Try again when it disconnects.' : '');
@@ -297,28 +331,35 @@ function releaseAll(why) {
 }
 
 // ---------- pings and stats ----------
+// Every ping is answered by the PC on the same path movement takes. Results
+// cover the last 30 seconds so runs on different transports compare fairly.
+const WINDOW_MS = 30000, LOST_AFTER_MS = 1000, SLOW_MS = 50;
 let pingTimer = null, statsTimer = null, movesSent = 0;
 const sentPings = new Map(); // seq -> time sent
-let rtts = [], pingsSent = 0, pongs = 0;
+let samples = []; // {at, rtt} with rtt = null for a lost ping
+let statsStart = 0;
 
+function resetStats() {
+  samples = [];
+  sentPings.clear();
+  statsStart = performance.now();
+  for (const id of ['st-p50', 'st-p99', 'st-max', 'st-loss', 'st-slow', 'st-rate']) $(id).textContent = '-';
+}
 function startPings() {
   stopPings();
+  resetStats();
   pingTimer = setInterval(() => {
     const [buf, v] = frame(MSG_PING, 9);
     const seq = ++pingSeq >>> 0;
     v.setUint32(1, seq, true);
     v.setUint32(5, nowMs(), true);
-    if (send(motion, buf)) {
-      sentPings.set(seq, performance.now());
-      pingsSent++;
-    }
+    if (send(motion, buf)) sentPings.set(seq, performance.now());
   }, PING_EVERY_MS);
   statsTimer = setInterval(showStats, 1000);
 }
 function stopPings() {
   clearInterval(pingTimer); clearInterval(statsTimer);
   pingTimer = statsTimer = null;
-  sentPings.clear(); rtts = []; pingsSent = pongs = 0;
 }
 function onMotion(v) {
   if (v.byteLength < 9 || v.getUint8(0) !== MSG_PONG) return;
@@ -326,23 +367,41 @@ function onMotion(v) {
   const sent = sentPings.get(seq);
   if (sent === undefined) return;
   sentPings.delete(seq);
-  pongs++;
-  rtts.push(performance.now() - sent);
+  const now = performance.now();
+  samples.push({ at: now, rtt: now - sent });
 }
+function summary() {
+  const now = performance.now();
+  for (const [seq, at] of sentPings) {
+    if (now - at > LOST_AFTER_MS) { sentPings.delete(seq); samples.push({ at: now, rtt: null }); }
+  }
+  samples = samples.filter((x) => now - x.at <= WINDOW_MS);
+  const rtts = samples.filter((x) => x.rtt !== null).map((x) => x.rtt).sort((a, b) => a - b);
+  const lost = samples.length - rtts.length;
+  const pick = (q) => rtts.length ? rtts[Math.min(rtts.length - 1, Math.floor(q * rtts.length))] : NaN;
+  return {
+    seconds: Math.min(WINDOW_MS, now - statsStart) / 1000,
+    count: samples.length,
+    p50: pick(0.5), p95: pick(0.95), p99: pick(0.99), max: rtts.length ? rtts[rtts.length - 1] : NaN,
+    lossPct: samples.length ? 100 * lost / samples.length : NaN,
+    slow: rtts.filter((r) => r > SLOW_MS).length,
+  };
+}
+const fmt = (n) => Number.isNaN(n) ? '-' : n.toFixed(n < 100 ? 1 : 0);
 function showStats() {
-  // Pings older than a second without an answer count as lost.
-  const cutoff = performance.now() - 1000;
-  let lost = 0;
-  for (const [seq, at] of sentPings) if (at < cutoff) { sentPings.delete(seq); lost++; }
-  const sorted = rtts.slice().sort((a, b) => a - b);
-  const pick = (q) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))].toFixed(1) : '-';
-  $('st-p50').textContent = pick(0.5);
-  $('st-p99').textContent = pick(0.99);
-  const total = pongs + lost;
-  $('st-loss').textContent = total ? (100 * lost / total).toFixed(1) + '%' : '-';
+  const s = summary();
+  $('st-p50').textContent = fmt(s.p50);
+  $('st-p99').textContent = fmt(s.p99);
+  $('st-max').textContent = fmt(s.max);
+  $('st-loss').textContent = Number.isNaN(s.lossPct) ? '-' : s.lossPct.toFixed(1) + '%';
+  $('st-slow').textContent = String(s.slow);
   $('st-rate').textContent = String(movesSent);
-  if (sorted.length) log(`rtt p50 ${pick(0.5)} ms, p99 ${pick(0.99)} ms, lost ${lost}/${total}, moves ${movesSent}/s`);
-  rtts = []; pongs = 0; movesSent = 0;
+  $('st-window').textContent = `Last ${s.seconds.toFixed(0)} s · ${s.count} pings · ${modeLabel()}`;
+  movesSent = 0;
+}
+function resultLine() {
+  const s = summary();
+  return `${modeLabel()} | ${s.seconds.toFixed(0)} s, ${s.count} pings | RTT ms p50 ${fmt(s.p50)}, p95 ${fmt(s.p95)}, p99 ${fmt(s.p99)}, max ${fmt(s.max)} | loss ${fmt(s.lossPct)}% | over ${SLOW_MS} ms: ${s.slow} | ${deviceName()} | ${new Date().toLocaleString()}`;
 }
 
 // ---------- touchpad ----------
@@ -477,7 +536,14 @@ function init() {
   setupPad();
   setupTyping();
   const fromQr = parseFragment();
-  if (fromQr) {
+  if (location.protocol === 'http:' && location.hostname !== 'localhost') {
+    // Served by the PC itself: this is the WebSocket comparison page.
+    $('pin-form').classList.add('hidden');
+    $('qr-actions').classList.remove('hidden');
+    $('qr-host').textContent = location.hostname + ' (WebSocket)';
+    $('qr-note').textContent = 'Latency comparison mode: the same test over a plain, unencrypted WebSocket. For measuring only.';
+    $('qr-connect').onclick = () => connect({ mode: 'ws', ip: location.hostname, port: Number(location.port) || 80 });
+  } else if (fromQr) {
     $('qr-actions').classList.remove('hidden');
     $('qr-host').textContent = `${fromQr.ip}`;
     $('qr-note').textContent = 'Link from the PC\'s QR code. Tap to connect.';
@@ -502,6 +568,14 @@ function init() {
   };
   $('nomatch').onclick = () => { log('codes did not match'); fail('Pairing cancelled', 'The codes did not match. Someone may be in the middle; do not continue.'); };
   $('disconnect').onclick = () => disconnect(false);
+  $('reset-stats').onclick = () => { resetStats(); log('stats reset'); };
+  $('copy-result').onclick = async () => {
+    const line = resultLine();
+    log('result: ' + line);
+    try { await navigator.clipboard.writeText(line); $('copy-result').textContent = 'Copied'; }
+    catch (e) { $('copy-result').textContent = 'Copy failed; see the log'; }
+    setTimeout(() => { $('copy-result').textContent = 'Copy result'; }, 1500);
+  };
   $('copy-log').onclick = async () => {
     try { await navigator.clipboard.writeText($('log').textContent); $('copy-log').textContent = 'Copied'; }
     catch (e) { $('copy-log').textContent = 'Copy failed; select the text instead'; }

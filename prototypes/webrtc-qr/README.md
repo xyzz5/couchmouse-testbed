@@ -9,7 +9,7 @@ It covers pairing, encryption and the input logic. It does **not** move the
 mouse or type anything on the PC. The PC program only prints what it would
 have done.
 
-- `server/`: the PC test program (Go, Pion WebRTC). Linux only for now.
+- `*.go`: the PC test program (Go, Pion WebRTC). Linux only for now.
 - `web/`: the phone page, published to GitHub Pages.
 
 ## How it connects
@@ -79,7 +79,7 @@ after a restart. The PIN changes every run. Ctrl+C quits.
 To build it yourself instead, with Go 1.24 or newer:
 
 ```bash
-cd prototypes/webrtc-qr/server && go build -o cheeseboard-proto .
+cd prototypes/webrtc-qr && go build -o cheeseboard-proto .
 ```
 
 ## What to test
@@ -99,12 +99,45 @@ Put the phone on the same Wi-Fi as the PC, not a guest network.
    the session after 5 s.
 5. **Two phones.** Connect a second device while the first is paired. It
    should be told the mouse is in use.
-6. **Latency.** Leave it connected a minute and note the RTT p50, p99 and
-   ping loss shown on the page, near the router and further away.
+6. **Latency.** See the WebRTC vs WebSocket comparison below.
 7. If you can, repeat 1 in Chrome on Android and in Firefox.
 
 To report a result, open "Log" at the bottom of the page, tap "Copy log", and
 paste it along with the terminal output.
+
+## WebRTC vs WebSocket latency comparison
+
+The PC program also serves the same page over plain HTTP on TCP port 7381,
+with a WebSocket instead of WebRTC. It prints a second QR code for it. This
+mode is **unencrypted and only for measuring**: it shows whether WebRTC is
+actually faster than the simpler alternative, which is what Poggecci's
+CheeseBoard uses. Both modes send the same 50 pings a second along the path
+movement takes, and the page shows the last 30 seconds:
+p50, p99, the worst round trip, ping loss and how many took over 50 ms.
+
+If a firewall is on, open that port too:
+
+```bash
+sudo ufw allow 7381/tcp
+```
+
+For each place you test (next to the router, then somewhere with weak
+signal):
+
+1. Connect with WebRTC (first QR code). Tap "Reset stats", wait 30 s
+   without touching anything, tap "Copy result" and save the line.
+2. Tap "Reset stats" again, move the cursor constantly for 30 s, copy the
+   result again.
+3. Disconnect, scan the second QR code (WebSocket) and repeat 1 and 2.
+
+Run them back to back so the network is the same. On the HTTP page, "Copy
+result" may not reach the clipboard because the page is not secure; the
+result line is also in the log. `-ws-port 0` turns this mode off.
+
+What to look for: under no loss both should look about the same. WebRTC's
+unordered channel should only pull ahead when packets get lost, where TCP
+holds every later message back until the lost one is resent. That shows up
+in p99, the worst case and the "over 50 ms" count, not in p50.
 
 ## Known limits
 

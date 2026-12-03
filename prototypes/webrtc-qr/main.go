@@ -34,6 +34,7 @@ const (
 func main() {
 	ipFlag := flag.String("ip", "", "LAN IPv4 address to listen on and advertise (default: detect)")
 	port := flag.Int("port", defaultPort, "UDP port")
+	wsPort := flag.Int("ws-port", defaultPort+1, "TCP port for the unencrypted WebSocket comparison mode (0 to turn it off)")
 	page := flag.String("page", defaultPage, "URL of the test page")
 	reset := flag.Bool("reset", false, "forget the saved QR identity and make a new one")
 	autoApprove := flag.Bool("auto-approve", false, "approve pairing without asking (automated tests only)")
@@ -67,20 +68,25 @@ func main() {
 	fmt.Println()
 	fmt.Println("CheeseBoard phase 0 prototype")
 	fmt.Println("Scan this QR code with the phone camera:")
-	qrterminal.GenerateWithConfig(link, qrterminal.Config{
-		Level: qrterminal.L, Writer: os.Stdout, HalfBlocks: true,
-		BlackChar: qrterminal.BLACK_BLACK, WhiteChar: qrterminal.WHITE_WHITE,
-		BlackWhiteChar: qrterminal.BLACK_WHITE, WhiteBlackChar: qrterminal.WHITE_BLACK,
-		QuietZone: 2,
-	})
+	printQR(link)
 	fmt.Println("Or open it directly:")
 	fmt.Println(" ", link)
 	fmt.Println()
 	fmt.Printf("No camera? Open %s and enter\n", *page)
 	fmt.Printf("  PC address: %s   Port: %d   PIN: %s\n\n", addr, *port, pin)
+	b := newBoard(*autoApprove)
+	if *wsPort != 0 {
+		if err := serveWebSocketMode(b, addr, *wsPort); err != nil {
+			fail(fmt.Errorf("WebSocket comparison mode: %w", err))
+		}
+		wsLink := fmt.Sprintf("http://%s:%d/", addr, *wsPort)
+		fmt.Println("Latency comparison only: the same test over an unencrypted WebSocket.")
+		fmt.Println("Scan this second code, or open", wsLink)
+		printQR(wsLink)
+		fmt.Println()
+	}
 	logf("listening on udp %s:%d (Ctrl+C to quit)", addr, *port)
 
-	b := newBoard(*autoApprove)
 	go b.readStdin()
 	go b.runSlot(slotConfig{
 		name: "QR", ufrag: qr.Ufrag, pwd: qr.Pwd, cert: qr.cert, mux: mux,
@@ -89,6 +95,15 @@ func main() {
 		name: "PIN", ufrag: "cbpin" + pin, pwd: "cheeseboardpinmodepw" + pin, cert: pinCert, mux: mux,
 	})
 	select {}
+}
+
+func printQR(text string) {
+	qrterminal.GenerateWithConfig(text, qrterminal.Config{
+		Level: qrterminal.L, Writer: os.Stdout, HalfBlocks: true,
+		BlackChar: qrterminal.BLACK_BLACK, WhiteChar: qrterminal.WHITE_WHITE,
+		BlackWhiteChar: qrterminal.BLACK_WHITE, WhiteBlackChar: qrterminal.WHITE_BLACK,
+		QuietZone: 2,
+	})
 }
 
 // chooseAddress returns the address to listen on. CheeseBoard only runs on

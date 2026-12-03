@@ -3,6 +3,7 @@ module github.com/xyzz5/couchmouse-testbed/prototypes/webrtc-qr
 go 1.24.7
 
 require (
+	github.com/coder/websocket v1.8.15
 	github.com/mdp/qrterminal/v3 v3.2.1
 	github.com/pion/ice/v4 v4.4.10
 	github.com/pion/webrtc/v4 v4.2.29
