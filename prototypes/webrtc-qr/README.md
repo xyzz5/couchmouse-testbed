@@ -65,10 +65,12 @@ chmod +x cheeseboard-proto-linux-amd64
 (On an ARM board, use `cheeseboard-proto-linux-arm64`.)
 
 It picks your LAN address, refuses to run on a public address, and listens on
-UDP port 7380. If a firewall is on, open that port, for example with `ufw`:
+UDP port 7380. Fedora Workstation's default firewall zone already allows it.
+On other setups, open it for this session only (firewalld, as on Fedora;
+undo with `--remove-port`):
 
 ```bash
-sudo ufw allow 7380/udp
+sudo firewall-cmd --add-port=7380/udp --add-port=7381/tcp
 ```
 
 Options: `-ip 192.168.1.20` to choose the address, `-port 7380`, `-reset` to
@@ -115,11 +117,7 @@ CheeseBoard uses. Both modes send the same 50 pings a second along the path
 movement takes, and the page shows the last 30 seconds:
 p50, p99, the worst round trip, ping loss and how many took over 50 ms.
 
-If a firewall is on, open that port too:
-
-```bash
-sudo ufw allow 7381/tcp
-```
+The firewall command above opens this port too.
 
 For each place you test (next to the router, then somewhere with weak
 signal):
